@@ -2,7 +2,6 @@
 using System.Buffers;
 using System.IO;
 using System.Net.Http;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,13 +23,13 @@ public static partial class ThrottleHelper
     [LibraryImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceSetSharedThrottleBytes")]
     internal static partial int SetSharedThrottleBytes(long bytesPerSecond, in long burstBytes);
 
-    [LibraryImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceAddBytesOrWaitAsync")]
-    [return: MarshalAs(UnmanagedType.Error)]
+    [LibraryImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceAddBytesOrWaitAsyncWithResult")]
     private static partial int ThisThrottleServiceAddBytesOrWaitAsync(
         in ThrottleServiceContext service,
         long                      readBytes,
         nint                      tokenHandle,
-        out nint                  asyncWaitHandle);
+        out nint                  asyncWaitHandle,
+        nint                      result);
 
     [LibraryImport("kernel32.dll", EntryPoint = "CloseHandle", SetLastError = true)]
     private static partial int CloseHandle(nint hObject);
@@ -40,40 +39,90 @@ public static partial class ThrottleHelper
         long                            readBytes,
         CancellationToken               token = default)
     {
-        nint tokenHandle = token.WaitHandle.SafeWaitHandle.DangerousGetHandle();
-        int hr = ThisThrottleServiceAddBytesOrWaitAsync(in service,
-                                                        readBytes,
-                                                        tokenHandle,
-                                                        out nint asyncWaitHandle);
+        token.ThrowIfCancellationRequested();
+        nint result     = Marshal.AllocHGlobal(sizeof(int));
+        nint completion = 0;
 
-        Marshal.ThrowExceptionForHR(hr);
+        SafeWaitHandle? cancellation = token.CanBeCanceled ? token.WaitHandle.SafeWaitHandle : null;
+        bool cancellationReferenced = false;
 
-        SafeWaitHandle safeHandle = new(asyncWaitHandle, false);
-        WaitHandle waitHandle = new EventWaitHandle(false, EventResetMode.ManualReset)
+        try
         {
-            SafeWaitHandle = safeHandle
-        };
+            cancellation?.DangerousAddRef(ref cancellationReferenced);
 
-        AsyncValueTaskMethodBuilder valueTaskCs = new();
-        ThreadPool.UnsafeRegisterWaitForSingleObject(waitHandle,
-                                                     DisposeWaitHandleCallback,
-                                                     null,
-                                                     -1,
-                                                     true);
+            int hr = ThisThrottleServiceAddBytesOrWaitAsync(
+                in service,
+                readBytes,
+                cancellation?.DangerousGetHandle() ?? 0,
+                out completion,
+                result);
 
-        return valueTaskCs.Task;
-        
-        void DisposeWaitHandleCallback(object? state, bool isTimedOut)
+            Marshal.ThrowExceptionForHR(hr);
+        }
+        catch
         {
-            safeHandle.Dispose();
-            waitHandle.Dispose();
+            Marshal.FreeHGlobal(result);
 
-            if (asyncWaitHandle != nint.Zero)
+            if (completion != 0)
             {
-                _ = CloseHandle(asyncWaitHandle);
+                _ = CloseHandle(completion);
             }
 
-            valueTaskCs.SetResult();
+            throw;
+        }
+        finally
+        {
+            if (cancellationReferenced)
+            {
+                cancellation!.DangerousRelease();
+            }
+        }
+
+        return new ValueTask(WaitForCompletionAsync(completion, result, token));
+    }
+
+    private static Task WaitForCompletionAsync(
+        nint              completion,
+        nint              result,
+        CancellationToken token)
+    {
+        TaskCompletionSource<bool> source = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CompletionWaitHandle       wait   = new(completion);
+
+        ThreadPool.UnsafeRegisterWaitForSingleObject(
+            wait,
+            (_, _) =>
+            {
+                int status = Marshal.ReadInt32(result);
+
+                Marshal.FreeHGlobal(result);
+                wait.Dispose();
+
+                if (status == unchecked((int)0x800704C7))
+                {
+                    source.TrySetCanceled(token);
+                }
+                else if (status < 0)
+                {
+                    source.TrySetException(Marshal.GetExceptionForHR(status)!);
+                }
+                else
+                {
+                    source.TrySetResult(true);
+                }
+            },
+            null,
+            -1,
+            true);
+
+        return source.Task;
+    }
+
+    private sealed class CompletionWaitHandle : WaitHandle
+    {
+        internal CompletionWaitHandle(nint handle)
+        {
+            SafeWaitHandle = new SafeWaitHandle(handle, true);
         }
     }
 }
