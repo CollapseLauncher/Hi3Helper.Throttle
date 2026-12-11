@@ -184,10 +184,10 @@ internal static class Exports
     {
         private readonly CancellationTokenSource _cancellation = new();
 
-        private nint _callerEvent;
-        private nint _completionEvent;
-        private nint _cancelEvent;
-        private nint _cancelWait;
+        private nint     _callerEvent;
+        private nint     _completionEvent;
+        private nint     _cancelEvent;
+        private nint     _cancelWait;
         private GCHandle _selfHandle;
 
         internal CancellationToken Token => _cancellation.Token;

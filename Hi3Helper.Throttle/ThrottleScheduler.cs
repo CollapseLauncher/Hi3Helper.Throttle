@@ -11,7 +11,7 @@ internal static class ThrottleScheduler
 {
     private static readonly Lock Gate = new();
 
-    private static ThrottleSchedulerState     _state           = new(GetTimestampMilliseconds());
+    private static ThrottleSchedulerState     _state           = new(Environment.TickCount64);
     private static TaskCompletionSource<bool> _settingsChanged = CreateSignal();
 
     internal static (long Rate, long Capacity) GetSettings()
@@ -28,7 +28,7 @@ internal static class ThrottleScheduler
 
         using (Gate.EnterScope())
         {
-            int status = SetSettings(ref _state, rate, capacity, GetTimestampMilliseconds());
+            int status = SetSettings(ref _state, rate, capacity, Environment.TickCount64);
             if (status < 0)
             {
                 return status;
@@ -71,7 +71,7 @@ internal static class ThrottleScheduler
     {
         using (Gate.EnterScope())
         {
-            RefreshCredit(ref _state, GetTimestampMilliseconds());
+            RefreshCredit(ref _state, Environment.TickCount64);
             context.ReservedThrough = _state.Credit - _state.Capacity;
         }
     }
@@ -96,7 +96,7 @@ internal static class ThrottleScheduler
     {
         using (Gate.EnterScope())
         {
-            return Reserve(ref _state, ref context, bytes, GetTimestampMilliseconds());
+            return Reserve(ref _state, ref context, bytes, Environment.TickCount64);
         }
     }
 
@@ -162,7 +162,7 @@ internal static class ThrottleScheduler
 
             using (Gate.EnterScope())
             {
-                delayMs = GetDelayMilliseconds(ref _state, target, GetTimestampMilliseconds());
+                delayMs = GetDelayMilliseconds(ref _state, target, Environment.TickCount64);
                 if (delayMs == 0)
                 {
                     return;
@@ -218,9 +218,6 @@ internal static class ThrottleScheduler
 
     private static TaskCompletionSource<bool> CreateSignal()
         => new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    private static long GetTimestampMilliseconds()
-        => Environment.TickCount64;
 }
 
 // Value state also lets accounting checks supply timestamps without allocating
