@@ -1,5 +1,4 @@
-﻿#if WIN32
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -147,4 +146,3 @@ internal sealed class Win32NativeDelay
         }
     }
 }
-#endif

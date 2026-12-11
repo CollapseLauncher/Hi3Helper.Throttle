@@ -8,19 +8,11 @@
         <PlatformTarget>x64</PlatformTarget>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <Platforms>x64</Platforms>
-        <DefineConstants>CompileNative</DefineConstants>
+        <DefineConstants>$(DefineConstants);UseDllMainWorkaround</DefineConstants>
         <Version>0.1.0</Version>
     </PropertyGroup>
 
-    <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
-        <DefineConstants>$(DefineConstants);WIN32</DefineConstants>
-    </PropertyGroup>
-
-    <PropertyGroup Condition="$(DefineConstants.Contains('CompileNative'))">
-        <DefineConstants>$(DefineConstants);UseDllMainWorkaround</DefineConstants>
-    </PropertyGroup>
-
-    <PropertyGroup Condition="$(DefineConstants.Contains('CompileNative')) And '$(TargetFramework)' == 'net11.0'">
+    <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
         <!-- .NET 11 feature - Runtime Async -->
         <Features>runtime-async=on</Features>
     </PropertyGroup>
@@ -31,7 +23,7 @@
         <None Remove="publish\**" />
     </ItemGroup>
 
-    <ItemGroup Condition="$(DefineConstants.Contains('UseDllMainWorkaround'))">
+    <ItemGroup>
       <PackageReference Include="NativeDllMain" Version="1.0.0" />
     </ItemGroup>
 
