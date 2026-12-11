@@ -1,5 +1,4 @@
-﻿#if CompileNative && WIN32
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -17,6 +16,44 @@ internal static class Exports
     [UnmanagedCallersOnly(EntryPoint = "DllProcessAttach")]
     private static void DllProcessAttach(nint hModule) { }
 #endif
+
+    /// <summary>
+    /// Allocate and initialize a context owned by this library.
+    /// Returns null if allocation or initialization fails.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "AllocContext", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe ThrottleServiceContext* AllocContext()
+    {
+        ThrottleServiceContext* context = null;
+
+        try
+        {
+            context = (ThrottleServiceContext*)NativeMemory.Alloc((nuint)sizeof(ThrottleServiceContext));
+            if (context == null)
+            {
+                return null;
+            }
+
+            *context = new ThrottleServiceContext();
+            return context;
+        }
+        catch
+        {
+            NativeMemory.Free(context);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Free a context returned by AllocContext. A null pointer is allowed.
+    /// </summary>
+    /// <remarks>
+    /// Do not free a context while another call is using it. Pending waits retain
+    /// reservation values, so they can finish after the context has been freed.
+    /// </remarks>
+    [UnmanagedCallersOnly(EntryPoint = "FreeContext", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe void FreeContext(ThrottleServiceContext* context)
+        => NativeMemory.Free(context);
 
     [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceSetSharedThrottleBytes", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, long* burstBytes)
@@ -292,4 +329,3 @@ internal static class Exports
         }
     }
 }
-#endif

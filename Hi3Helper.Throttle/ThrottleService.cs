@@ -6,9 +6,10 @@ namespace Hi3Helper.Throttle;
 
 /// <summary>
 /// A token bucket with shared rate settings and independent accounting per context.
-/// The 16-byte native representation is opaque; initialize it with zeroes or this constructor.
+/// Native clients obtain an opaque context pointer through AllocContext and
+/// release it through FreeContext.
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Pack = 8, Size = 16)]
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
 public struct ThrottleServiceContext
 {
     // Position in a byte clock, including fractional bytes. The async wait retains
