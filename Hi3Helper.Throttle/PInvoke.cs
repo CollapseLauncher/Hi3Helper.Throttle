@@ -40,23 +40,10 @@ internal static class PInvoke
     internal static extern int SetEvent(nint hEvent);
 
     [DllImport("kernel32.dll", EntryPoint = "CreateThreadpoolWait", SetLastError = true)]
-#if NET5_0_OR_GREATER
     internal static unsafe extern nint CreateThreadpoolWait(
         delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void> callback,
         nint                                                       context,
         nint                                                       callbackEnviron);
-#else
-    internal static extern nint CreateThreadpoolWait(
-        PTP_WAIT_CALLBACK callback,
-        nint              context,
-        nint              callbackEnviron);
-    
-    internal delegate void PTP_WAIT_CALLBACK(
-        nint instance,
-        nint context,
-        nint wait,
-        uint waitResult);
-#endif
 
     [DllImport("kernel32.dll", EntryPoint = "SetThreadpoolWait")]
     internal static extern void SetThreadpoolWait(
@@ -66,6 +53,24 @@ internal static class PInvoke
 
     [DllImport("kernel32.dll", EntryPoint = "CloseThreadpoolWait")]
     internal static extern void CloseThreadpoolWait(nint pWait);
+
+    [DllImport("kernel32.dll", EntryPoint = "WaitForThreadpoolWaitCallbacks")]
+    internal static extern void WaitForThreadpoolWaitCallbacks(
+        nint pWait,
+        int  cancelPendingCallbacks);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern int DuplicateHandle(
+        nint     sourceProcess,
+        nint     sourceHandle,
+        nint     targetProcess,
+        out nint targetHandle,
+        uint     desiredAccess,
+        int      inheritHandle,
+        uint     options);
+
+    [DllImport("kernel32.dll")]
+    internal static extern nint GetCurrentProcess();
 
     internal const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x2;
     internal const uint TIMER_ALL_ACCESS                      = 0x1F0003;

@@ -1,123 +1,295 @@
 ﻿#if CompileNative && WIN32
-
-using Microsoft.Win32.SafeHandles;
+using System;
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
-
-// ReSharper disable CommentTypo
-#pragma warning disable CA1401
-#pragma warning disable SYSLIB1054
-#pragma warning disable CA2012
+using System.Threading.Tasks;
 
 namespace Hi3Helper.Throttle;
 
 internal static class Exports
 {
+    internal const int Pending   = unchecked((int)0x8000000A);
+    internal const int Cancelled = unchecked((int)0x800704C7);
+
 #if UseDllMainWorkaround
     [UnmanagedCallersOnly(EntryPoint = "DllProcessAttach")]
     private static void DllProcessAttach(nint hModule) { }
 #endif
 
-    /// <summary>
-    /// Set how many bytes to be throttled per second. Set to 0 to disable throttling.
-    /// </summary>
-    /// <param name="bytesPerSecond">Amount of bytes per second target to be throttled.</param>
-    /// <param name="burstBytes">[Optional] Amount of bytes burst allowed once throttle is over.</param>
     [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceSetSharedThrottleBytes", CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, long* burstBytes) =>
-        ThrottleServiceContext.SetSharedThrottleBytes(bytesPerSecond, burstBytes == null ? null : *burstBytes);
+    public static unsafe int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, long* burstBytes)
+        => ThrottleServiceContext.SetSharedThrottleBytes(bytesPerSecond, burstBytes == null ? null : *burstBytes);
 
-    /// <summary>
-    /// Gets current shared throttle bytes per second and burst bytes.
-    /// </summary>
-    /// <param name="bytesPerSecond">Amount of bytes per second target being throttled.</param>
-    /// <param name="burstBytes">Amount of bytes burst allowed once throttle is over.</param>
     [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceGetSharedThrottleBytes", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe void ThrottleServiceGetSharedThrottleBytes(long* bytesPerSecond, long* burstBytes)
     {
+        (long rate, long capacity) = ThrottleScheduler.GetSettings();
+
         if (bytesPerSecond != null)
         {
-            *bytesPerSecond = ThrottleServiceContext.SharedBytesPerSecond;
+            *bytesPerSecond = rate;
         }
 
         if (burstBytes != null)
         {
-            *burstBytes = ThrottleServiceContext.Capacity;
+            *burstBytes = capacity;
         }
     }
 
     /// <summary>
-    /// Adds the current read bytes and wait if the total exceeds the throttle limit from a given <see cref="ThrottleServiceContext"/> struct.
+    /// Start a wait. The caller owns the returned completion event.
     /// </summary>
-    /// <param name="context">A struct of the current throttle state.</param>
-    /// <param name="readBytes">Amount of current read bytes to be added.</param>
-    /// <param name="cancelTokenHandle">Cancellation token to cancel the waiting throttle task.</param>
-    /// <param name="asyncWaitHandle">Handle of the asynchronous event.</param>
+    /// <remarks>
+    /// The event signals completion, including cancellation or failure;
+    /// use the result-bearing export to distinguish them.
+    /// </remarks>
     [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAddBytesOrWaitAsync", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int ThrottleServiceAddBytesOrWaitAsync(
         ThrottleServiceContext* context,
         long                    readBytes,
         nint                    cancelTokenHandle,
         nint*                   asyncWaitHandle)
+        => Start(context, readBytes, cancelTokenHandle, asyncWaitHandle, null);
+
+    /// <summary>
+    /// Start a wait and write its final HRESULT before signaling completion.
+    /// </summary>
+    /// <remarks>
+    /// The result pointer must remain valid until the completion event is signaled.
+    /// </remarks>
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAddBytesOrWaitAsyncWithResult", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int ThrottleServiceAddBytesOrWaitAsyncWithResult(
+        ThrottleServiceContext* context,
+        long                    readBytes,
+        nint                    cancelTokenHandle,
+        nint*                   asyncWaitHandle,
+        int*                    result)
     {
-        if (context == null) return unchecked((int)0x80004003);
-
-        CancellationTokenSource cts = new();
-        if (cancelTokenHandle != nint.Zero)
+        if (result != null)
         {
-            SafeWaitHandle cancelTokenSafeWaitHandle = new(cancelTokenHandle, false);
-            EventWaitHandle cancelTokenWaitHandle = new(false, EventResetMode.ManualReset)
-            {
-                SafeWaitHandle = cancelTokenSafeWaitHandle
-            };
-
-            ThreadPool.RegisterWaitForSingleObject(cancelTokenWaitHandle,
-                OnWaitSingleCompleted,
-                cts,
-                -1,
-                true);
+            return Start(context, readBytes, cancelTokenHandle, asyncWaitHandle, result);
         }
 
-        nint completionEvent = PInvoke.CreateEvent(nint.Zero, 1, 0, nint.Zero);
-        *asyncWaitHandle = completionEvent;
-        RunAsync((nint)context, readBytes, completionEvent, cts.Token);
-        return 0;
+        if (asyncWaitHandle != null)
+        {
+            *asyncWaitHandle = 0;
+        }
+
+        return unchecked((int)0x80004003);
     }
 
-    private static void OnWaitSingleCompleted(object? state, bool isTimedOut)
+    private static unsafe int Start(
+        ThrottleServiceContext* context,
+        long                    bytes,
+        nint                    cancellation,
+        nint*                   completion,
+        int*                    result)
     {
-        ((CancellationTokenSource)state!).Cancel();
-    }
+        if (completion == null)
+        {
+            return unchecked((int)0x80004003);
+        }
 
-    private static async void RunAsync(
-        nint              context,
-        long              readBytes,
-        nint              completionEvent,
-        CancellationToken token)
-    {
+        *completion = 0;
+
+        if (context == null)
+        {
+            return unchecked((int)0x80004003);
+        }
+
+        NativeOperation? operation = null;
+
         try
         {
-            await ThrottleServiceContext
-                .AddBytesOrWaitAsyncCore(context, readBytes, token)
-                .ConfigureAwait(false);
+            operation = new NativeOperation();
+            operation.Initialize(cancellation);
+
+            // Reserve synchronously: no context pointer survives this call.
+            ValueTask waiting = ThrottleServiceContext.AddBytesOrWaitAsync(ref *context, bytes, operation.Token);
+
+            if (result != null)
+            {
+                *result = Pending;
+            }
+
+            *completion = operation.DetachCallerEvent();
+            _           = operation.RunAsync(waiting, (nint)result);
+            return 0;
         }
-        catch
+        catch (Exception error)
         {
-            // ignored
+            operation?.Dispose();
+
+            int status = GetErrorCode(error);
+
+            if (result != null)
+            {
+                *result = status;
+            }
+
+            return status;
         }
-        finally
+    }
+
+    private static int GetErrorCode(Exception error)
+    {
+        return error switch
         {
+            OperationCanceledException => Cancelled,
+            Win32Exception { NativeErrorCode: > 0 } native => unchecked((int)(0x80070000u | ((uint)native.NativeErrorCode & 0xFFFFu))),
+            _ => error.HResult
+        };
+    }
+
+    private sealed class NativeOperation : IDisposable
+    {
+        private readonly CancellationTokenSource _cancellation = new();
+
+        private nint _callerEvent;
+        private nint _completionEvent;
+        private nint _cancelEvent;
+        private nint _cancelWait;
+        private GCHandle _selfHandle;
+
+        internal CancellationToken Token => _cancellation.Token;
+
+        internal unsafe void Initialize(nint cancellation)
+        {
+            _callerEvent = PInvoke.CreateEvent(0, 1, 0, 0);
+            if (_callerEvent == 0)
+            {
+                throw new Win32Exception();
+            }
+
+            _completionEvent = Duplicate(_callerEvent);
+
+            if (cancellation == 0)
+            {
+                return;
+            }
+
+            _cancelEvent = Duplicate(cancellation);
+            _selfHandle = GCHandle.Alloc(this);
+            _cancelWait = PInvoke.CreateThreadpoolWait(
+                &OnCancellation,
+                GCHandle.ToIntPtr(_selfHandle),
+                0);
+
+            if (_cancelWait == 0)
+            {
+                throw new Win32Exception();
+            }
+
+            PInvoke.SetThreadpoolWait(_cancelWait, _cancelEvent, 0);
+        }
+
+        internal nint DetachCallerEvent()
+        {
+            nint result = _callerEvent;
+            _callerEvent = 0;
+
+            return result;
+        }
+
+        internal async Task RunAsync(ValueTask waiting, nint result)
+        {
+            int status = 0;
+
             try
             {
-                _ = PInvoke.SetEvent(completionEvent);
+                await waiting.ConfigureAwait(false);
             }
-            catch
+            catch (OperationCanceledException)
             {
-                // ignored
+                status = Cancelled;
             }
+            catch (Exception error)
+            {
+                status = GetErrorCode(error);
+            }
+            finally
+            {
+                // Drain callbacks before releasing their state and cancellation handle.
+                ReleaseCancellation();
+                WriteResult(result, status);
+                _ = PInvoke.SetEvent(_completionEvent);
+                Dispose();
+            }
+        }
+
+        private static unsafe void WriteResult(nint result, int status)
+        {
+            if (result != 0)
+            {
+                *(int*)result = status;
+            }
+        }
+
+        private static nint Duplicate(nint handle)
+        {
+            nint process = PInvoke.GetCurrentProcess();
+
+            return PInvoke.DuplicateHandle(process,
+                                           handle,
+                                           process,
+                                           out nint duplicate,
+                                           0,
+                                           0,
+                                           2) == 0 ? throw new Win32Exception() : duplicate;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+        private static void OnCancellation(
+            nint instance,
+            nint context,
+            nint wait,
+            uint waitResult)
+        {
+            GCHandle        handle    = GCHandle.FromIntPtr(context);
+            NativeOperation operation = (NativeOperation)handle.Target!;
+
+            operation._cancellation.Cancel();
+        }
+
+        private void ReleaseCancellation()
+        {
+            if (_cancelWait != 0)
+            {
+                PInvoke.SetThreadpoolWait(_cancelWait, 0, 0);
+                PInvoke.WaitForThreadpoolWaitCallbacks(_cancelWait, 1);
+                PInvoke.CloseThreadpoolWait(_cancelWait);
+                _cancelWait = 0;
+            }
+
+            if (_cancelEvent != 0)
+            {
+                _ = PInvoke.CloseHandle(_cancelEvent);
+                _cancelEvent = 0;
+            }
+
+            if (_selfHandle.IsAllocated)
+            {
+                _selfHandle.Free();
+            }
+        }
+
+        public void Dispose()
+        {
+            ReleaseCancellation();
+            _cancellation.Dispose();
+
+            if (_completionEvent != 0)
+            {
+                _ = PInvoke.CloseHandle(_completionEvent);
+                _completionEvent = 0;
+            }
+
+            if (_callerEvent == 0) return;
+            _            = PInvoke.CloseHandle(_callerEvent);
+            _callerEvent = 0;
         }
     }
 }
-
 #endif
