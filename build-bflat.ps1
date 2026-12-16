@@ -74,6 +74,17 @@ if ($LibraryType -eq 'Static') {
     $archiveInputs = @([System.IO.Path]::ChangeExtension($output, '.obj'))
     $linkArguments = @('kernel32.lib')
 
+    if ($Runtime -eq 'Zero') {
+        $privateObject = [System.IO.Path]::ChangeExtension($output, '.isolated.obj')
+
+        & (Join-Path $PSScriptRoot 'build/Protect-ZeroLibSymbols.ps1') `
+            -ObjectPath $archiveInputs[0] `
+            -ExportsPath ([System.IO.Path]::ChangeExtension($output, '.def')) `
+            -OutputPath $privateObject
+
+        $archiveInputs = @($privateObject)
+    }
+
     if ($Runtime -eq 'DotNet') {
         $nativeLibraryDirectory = Join-Path $compilerDirectory 'lib/windows/x64'
         $archiveInputs += Join-Path $nativeLibraryDirectory 'bootstrapperdll.obj'
