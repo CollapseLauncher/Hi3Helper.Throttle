@@ -10,6 +10,6 @@ internal static partial class Exports
 #if !ZEROLIB
         Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "";
 #else
-        "2.0.0"
+        "2.0.0";
 #endif
 }
