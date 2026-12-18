@@ -19,13 +19,16 @@ internal static partial class Exports
     private static void DllProcessAttach(nint hModule) { }
 #endif
 
+    /// <summary>
+    /// Gets the current version of the library.
+    /// </summary>
     [UnmanagedCallersOnly(EntryPoint = "GetVersion", CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe void GetVersion(ushort** wVersionP)
+    public static unsafe void GetVersion(int* major, int* minor, int* build, int* revision)
     {
-        fixed (char* strP = Version)
-        {
-            *wVersionP = (ushort*)strP;
-        }
+        if (major != null)    *major    = Version[0];
+        if (minor != null)    *minor    = Version[1];
+        if (build != null)    *build    = Version[2];
+        if (revision != null) *revision = Version[3];
     }
 
     /// <summary>

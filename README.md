@@ -90,7 +90,7 @@ success; use `FAILED(status)` to check for an error.
 
 | Export | Description |
 | --- | --- |
-| `GetVersion` | Writes a pointer to the library's null-terminated UTF-16 version string into the supplied output pointer. The output pointer must not be `NULL`. Returns nothing; the string belongs to the library and must not be modified or freed by the caller. |
+| `GetVersion` | Gets the current version of the library. |
 | `AllocContext` | Creates and initializes a context. Returns `NULL` or `nint.Zero` (for C# import) if allocation or initialization fails. |
 | `FreeContext` | Releases a context created by `AllocContext`. `NULL` or `nint.Zero` (for C# import) will be ignored. |
 | `ThrottleServiceSetSharedThrottleBytes` | Sets the rate in bytes per second and the burst allowance. In C, pass `NULL` for the burst pointer to use the rate as the burst. With the C# `ref long` declaration below, pass a variable containing the burst value. A rate of `0` disables throttling; a burst value of `0` allows no initial burst. Negative values are rejected. Returns status. |
@@ -124,7 +124,7 @@ status; `nint` holds a context pointer, event handle, or allocated result addres
 
 | Export | C# `DllImport` method declaration | C function-pointer typedef |
 | --- | --- | --- |
-| `GetVersion` | `internal static extern void GetVersion(out nint version);` | `typedef void (__cdecl *GetVersionFn)(uint16_t** version);` |
+| `GetVersion` | `internal static extern void GetVersion(out int major, out int minor, out int build, out int revision);` | `typedef void (__cdecl *GetVersionFn)(int32_t* major, int32_t* minor, int32_t* build, int32_t* revision);` |
 | `AllocContext` | `internal static extern nint AllocContext();` | `typedef ThrottleServiceContext* (__cdecl *AllocContextFn)(void);` |
 | `FreeContext` | `internal static extern void FreeContext(nint context);` | `typedef void (__cdecl *FreeContextFn)(ThrottleServiceContext* context);` |
 | `ThrottleServiceSetSharedThrottleBytes` | `internal static extern int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, ref long burstBytes);` | `typedef HRESULT (__cdecl *SetSharedThrottleBytesFn)(int64_t bytesPerSecond, const int64_t* burstBytes);` |
@@ -137,18 +137,6 @@ These C# declarations use `ref` and `out` for values accessed during the call;
 they do not require an `unsafe` block. To use the rate as the burst, assign the
 same value to the `burstBytes` variable. The getter reads both settings at once.
 Pass `0` for `cancellationEvent` when cancellation is not needed.
-
-`GetVersion` returns a string address, not an array of numeric version components.
-Use `Marshal.PtrToStringUni(version)` to copy a valid UTF-16 string into C#.
-In C, the output variable is `uint16_t* version = NULL`; pass `&version` to the
-export. Neither caller owns the returned character buffer.
-
-> [!IMPORTANT]
-> The current full .NET implementation pins its dynamically created version string
-> only during `GetVersion`. Its address is not guaranteed to remain valid after
-> return if the GC moves the string, even for an immediate copy. The export needs
-> stable storage before callers can safely rely on that pointer. ZeroLib uses a
-> static string literal. In all cases, do not retain a pointer after unloading.
 
 The asynchronous `result` is the exception: allocate it with
 `Marshal.AllocHGlobal(sizeof(int))`, read it with `Marshal.ReadInt32` after
