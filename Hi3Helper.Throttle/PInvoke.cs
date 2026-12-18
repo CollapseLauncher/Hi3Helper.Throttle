@@ -1,4 +1,5 @@
-﻿using System.Runtime.InteropServices;
+﻿#if !ZEROLIB
+using System.Runtime.InteropServices;
 // ReSharper disable InconsistentNaming
 #pragma warning disable SYSLIB1054
 
@@ -74,3 +75,4 @@ internal static class PInvoke
     internal const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x2;
     internal const uint TIMER_ALL_ACCESS                      = 0x1F0003;
 }
+#endif

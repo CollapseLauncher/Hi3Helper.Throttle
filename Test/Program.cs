@@ -1,7 +1,5 @@
-﻿using System;
-using System.Buffers;
+﻿using System.Buffers;
 using System.IO;
-using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,51 +9,49 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Test;
 
-[StructLayout(LayoutKind.Sequential, Pack = 8)]
-public struct ThrottleServiceContext
+public static class ThrottleHelper
 {
-    private long _availableTokens;
-    private long _lastTimestamp;
-}
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceSetSharedThrottleBytes")]
+    internal static extern int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, in long burstBytes);
 
-public static partial class ThrottleHelper
-{
-    [LibraryImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceSetSharedThrottleBytes")]
-    internal static partial int SetSharedThrottleBytes(long bytesPerSecond, in long burstBytes);
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceAddBytesOrWaitAsyncWithResult")]
+    private static extern int ThrottleServiceAddBytesOrWaitAsyncWithResult(
+        nint     contextP,
+        long     readBytes,
+        nint     cancellationEvent,
+        out nint completionEvent,
+        nint     result);
 
-    [LibraryImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceAddBytesOrWaitAsyncWithResult")]
-    private static partial int ThisThrottleServiceAddBytesOrWaitAsync(
-        in ThrottleServiceContext service,
-        long                      readBytes,
-        nint                      tokenHandle,
-        out nint                  asyncWaitHandle,
-        nint                      result);
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "AllocContext")]
+    internal static extern nint AllocContext();
 
-    [LibraryImport("kernel32.dll", EntryPoint = "CloseHandle", SetLastError = true)]
-    private static partial int CloseHandle(nint hObject);
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "FreeContext")]
+    internal static extern void FreeContext(nint contextP);
+
+    [DllImport("kernel32.dll", EntryPoint = "CloseHandle")]
+    private static extern int CloseHandle(nint hObject);
 
     public static ValueTask AddBytesOrWaitAsync(
-        this ref ThrottleServiceContext service,
-        long                            readBytes,
-        CancellationToken               token = default)
+        nint              context,
+        long              readBytes,
+        CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         nint result     = Marshal.AllocHGlobal(sizeof(int));
         nint completion = 0;
 
-        SafeWaitHandle? cancellation = token.CanBeCanceled ? token.WaitHandle.SafeWaitHandle : null;
-        bool cancellationReferenced = false;
+        SafeWaitHandle? cancellation           = token.CanBeCanceled ? token.WaitHandle.SafeWaitHandle : null;
+        bool            cancellationReferenced = false;
 
         try
         {
             cancellation?.DangerousAddRef(ref cancellationReferenced);
 
-            int hr = ThisThrottleServiceAddBytesOrWaitAsync(
-                in service,
-                readBytes,
-                cancellation?.DangerousGetHandle() ?? 0,
-                out completion,
-                result);
+            int hr = ThrottleServiceAddBytesOrWaitAsyncWithResult(context,
+                                                                  readBytes,
+                                                                  cancellation?.DangerousGetHandle() ?? 0,
+                                                                  out completion,
+                                                                  result);
 
             Marshal.ThrowExceptionForHR(hr);
         }
@@ -98,17 +94,17 @@ public static partial class ThrottleHelper
                 Marshal.FreeHGlobal(result);
                 wait.Dispose();
 
-                if (status == unchecked((int)0x800704C7))
+                switch (status)
                 {
-                    source.TrySetCanceled(token);
-                }
-                else if (status < 0)
-                {
-                    source.TrySetException(Marshal.GetExceptionForHR(status)!);
-                }
-                else
-                {
-                    source.TrySetResult(true);
+                    case unchecked((int)0x800704C7):
+                        source.TrySetCanceled(token);
+                        break;
+                    case < 0:
+                        source.TrySetException(Marshal.GetExceptionForHR(status)!);
+                        break;
+                    default:
+                        source.TrySetResult(true);
+                        break;
                 }
             },
             null,
@@ -129,14 +125,6 @@ public static partial class ThrottleHelper
 
 public class Program
 {
-    private static ThrottleServiceContext _throttleContext;
-
-    static Program()
-    {
-        _throttleContext = default;
-        ThrottleHelper.SetSharedThrottleBytes(2 << 20, 4 << 20);
-    }
-
     public static async Task Main(params string[] args)
     {
         if (args.Length == 0)
@@ -144,54 +132,19 @@ public class Program
             return;
         }
 
-        new Thread(ReadChangeSettings)
+        ThrottleHelper.ThrottleServiceSetSharedThrottleBytes(1024 * 1024, 0);
+        nint context = ThrottleHelper.AllocContext();
+        try
         {
-            IsBackground = true
-        }.Start();
-
-        using HttpClient client = new();
-        await DummyRead(client, args[0]);
-    }
-
-    private static void ReadChangeSettings()
-    {
-        while (true)
-        {
-            if (Console.ReadLine() is not { } line ||
-                !double.TryParse(line, null, out double result)) continue;
-
-            result *= 1 << 20;
-            long resultAbs      = (long)Math.Abs(result);
-            long resultAbsBurst = resultAbs * 2;
-            ThrottleHelper.SetSharedThrottleBytes(resultAbs, resultAbsBurst);
-        }
-        // ReSharper disable once FunctionNeverReturns
-    }
-
-    private static async Task DummyRead(HttpClient client, string url)
-    {
-        while (true)
-        {
-            await using Stream nullStream   = Stream.Null;
-            await using Stream remoteStream = await client.GetFileStream(url);
-
-            Console.WriteLine($"Download for: {url} will be started...");
-
-            byte[]       buffer    = ArrayPool<byte>.Shared.Rent(32 << 10);
-            Memory<byte> bufferMem = buffer;
+            await using Stream fileStream = File.OpenRead(args[0]);
+            byte[]             buffer     = ArrayPool<byte>.Shared.Rent(32 * 1024);
 
             try
             {
                 int read;
-                while ((read = await remoteStream.ReadAsync(bufferMem)) > 0)
+                while ((read = await fileStream.ReadAsync(buffer)) > 0)
                 {
-                    double speed    = Ext.CalculateSpeed(read);
-                    string speedStr = Ext.SummarizeSizeSimple(speed, 1);
-
-                    Console.Write($"\r{read} bytes read | Downloading {speedStr}/s");
-
-                    await _throttleContext.AddBytesOrWaitAsync(read);
-                    nullStream.Write(buffer.AsSpan(0, read));
+                    await ThrottleHelper.AddBytesOrWaitAsync(context, read);
                 }
             }
             finally
@@ -199,48 +152,9 @@ public class Program
                 ArrayPool<byte>.Shared.Return(buffer);
             }
         }
-    }
-}
-
-public static class Ext
-{
-    internal static async Task<Stream> GetFileStream(this HttpClient client, string fileUrl)
-    {
-        HttpResponseMessage response = await client.SendAsync(new HttpRequestMessage(HttpMethod.Get, fileUrl), HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        return await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-    }
-
-    private const  double ScOneSecond = 1000;
-    private static long   _scLastTick = Environment.TickCount64;
-    private static long   _scLastReceivedBytes;
-    private static double _scLastSpeed;
-
-    internal static double CalculateSpeed(long receivedBytes) => CalculateSpeed(receivedBytes, ref _scLastSpeed, ref _scLastReceivedBytes, ref _scLastTick);
-
-    internal static double CalculateSpeed(long receivedBytes, ref double lastSpeedToUse, ref long lastReceivedBytesToUse, ref long lastTickToUse)
-    {
-        long   currentTick           = Environment.TickCount64 - lastTickToUse + 1;
-        long   totalReceivedInSecond = Interlocked.Add(ref lastReceivedBytesToUse, receivedBytes);
-        double speed                 = totalReceivedInSecond * ScOneSecond / currentTick;
-
-        if (!(currentTick > ScOneSecond))
+        finally
         {
-            return lastSpeedToUse;
+            ThrottleHelper.FreeContext(context);
         }
-
-        lastSpeedToUse = speed;
-        _              = Interlocked.Exchange(ref lastSpeedToUse,         speed);
-        _              = Interlocked.Exchange(ref lastReceivedBytesToUse, 0);
-        _              = Interlocked.Exchange(ref lastTickToUse,          Environment.TickCount64);
-        return lastSpeedToUse;
-    }
-
-    private static readonly string[] SizeSuffixes = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
-    public static string SummarizeSizeSimple(double value, int decimalPlaces = 2)
-    {
-        int mag = (int)Math.Log(value, 1000);
-        mag = Math.Clamp(mag, 0, SizeSuffixes.Length - 1);
-
-        return $"{Math.Round(value / (1L << (mag * 10)), decimalPlaces)} {SizeSuffixes[mag]}";
     }
 }
