@@ -30,13 +30,21 @@ internal static class ThrottleAccounting
         return ThrottleStatus.Success;
     }
 
-    internal static void Initialize(
+    internal static int Initialize(
         ref ThrottleSchedulerState state,
         ref ThrottleServiceContext context,
         long                       timestamp)
     {
         RefreshCredit(ref state, timestamp);
-        context.ReservedThrough = state.Credit - BytePosition.FromBytes(state.Capacity);
+        BytePosition position = state.Credit - BytePosition.FromBytes(state.Capacity);
+
+        if (position > ThrottleServiceContext.MaximumReservation)
+        {
+            return ThrottleStatus.ArithmeticOverflow;
+        }
+
+        context.ReservedThrough = position;
+        return ThrottleStatus.Success;
     }
 
     internal static int Reserve(
@@ -55,14 +63,17 @@ internal static class ThrottleAccounting
         }
 
         BytePosition oldestCredit = state.Credit - BytePosition.FromBytes(state.Capacity);
-        BytePosition position     = context.ReservedThrough;
+        // A legacy caller can initialize both fields itself, including a nonzero
+        // token balance. Treat unmarked storage as a fresh bucket, not a position.
+        BytePosition position = context.HasReservation ? context.ReservedThrough : oldestCredit;
 
-        if (position.IsZero || position < oldestCredit)
+        if (position < oldestCredit)
         {
             position = oldestCredit;
         }
 
-        if (!BytePosition.TryAdd(position, BytePosition.FromBytes(bytes), out target))
+        if (!BytePosition.TryAdd(position, BytePosition.FromBytes(bytes), out target) ||
+            target > ThrottleServiceContext.MaximumReservation)
         {
             return ThrottleStatus.ArithmeticOverflow;
         }

@@ -55,9 +55,13 @@ internal static unsafe class NativeScheduler
             if (!_closing && _failure >= 0)
             {
                 InitializeState();
-                ThrottleAccounting.Initialize(ref _state, ref *context, NativeMethods.GetTickCount64());
-                _contexts++;
-                return context;
+                int status = ThrottleAccounting.Initialize(ref _state, ref *context, NativeMethods.GetTickCount64());
+
+                if (status >= 0)
+                {
+                    _contexts++;
+                    return context;
+                }
             }
         }
 

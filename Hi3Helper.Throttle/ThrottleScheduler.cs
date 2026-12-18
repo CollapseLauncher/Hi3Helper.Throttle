@@ -53,7 +53,8 @@ internal static class ThrottleScheduler
     {
         using (Gate.EnterScope())
         {
-            ThrottleAccounting.Initialize(ref _state, ref context, Environment.TickCount64);
+            int status = ThrottleAccounting.Initialize(ref _state, ref context, Environment.TickCount64);
+            Marshal.ThrowExceptionForHR(status);
         }
     }
 

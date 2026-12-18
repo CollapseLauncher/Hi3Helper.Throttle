@@ -11,7 +11,7 @@ public partial struct ThrottleServiceContext
     /// </summary>
     public ThrottleServiceContext()
     {
-        ReservedThrough = default;
+        this = default;
         ThrottleScheduler.Initialize(ref this);
     }
 
