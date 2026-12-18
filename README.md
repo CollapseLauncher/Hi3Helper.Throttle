@@ -3,6 +3,17 @@
 A library for limiting download, upload, and other I/O operations. Built using
 the **.NET 10 or .NET 11 SDK** and **BFlat** (including ZeroLib).
 
+## Windows targets
+
+| Architecture | .NET SDK | BFlat ZeroLib | BFlat DotNet |
+| --- | --- | --- | --- |
+| x64 | Yes | Yes | Yes |
+| x86 | Yes | Yes | Not supported by the bundled BFlat runtime |
+| ARM64 | Yes | Yes | Yes |
+
+32-bit ARM is not a Windows target in these toolchains. ARM64 builds have been
+cross-compiled; running them on ARM64 Windows hardware still needs verification.
+
 ## Build with the .NET SDK
 
 Run one of these commands from the repository folder to create a native DLL:
@@ -18,6 +29,11 @@ dotnet publish Hi3Helper.Throttle/Hi3Helper.Throttle.csproj -c Release -f net11.
 If only the .NET 10 SDK is installed, add `-p:TargetFrameworks=net10.0`.
 The existing publish profiles use .NET 11.
 
+For x86 or ARM64, replace `-r win-x64` with `-r win-x86` or `-r win-arm64`.
+Install the matching Visual Studio C++ build tools when cross-compiling. SDK
+ARM64 builds use standard .NET DLL startup because the current NativeDllMain
+package supplies only x86 and x64 objects.
+
 ## Build with BFlat
 
 ```powershell
@@ -26,6 +42,11 @@ The existing publish profiles use .NET 11.
 
 # BFlat's full .NET runtime
 ./build-bflat.ps1 -Runtime DotNet
+
+# Other architectures (x64 is the default)
+./build-bflat.ps1 -Runtime Zero -Architecture x86
+./build-bflat.ps1 -Runtime Zero -Architecture arm64
+./build-bflat.ps1 -Runtime DotNet -Architecture arm64
 ```
 
 The script expects BFlat at `Hi3Helper.Throttle/bflat10/bflat.exe`. Use
@@ -34,6 +55,7 @@ where the output goes. The .NET version comes from your BFlat installation.
 
 By default, DLLs go into `Hi3Helper.Throttle/Build/Zero` or
 `Hi3Helper.Throttle/Build/DotNet`.
+Other architectures go into an `x86` or `arm64` subfolder, so builds can coexist.
 
 ### Static library
 
@@ -41,10 +63,13 @@ To link the library directly into your application:
 
 ```powershell
 ./build-bflat.ps1 -Runtime Zero -LibraryType Static
+./build-bflat.ps1 -Runtime Zero -LibraryType Static -Architecture x86
+./build-bflat.ps1 -Runtime Zero -LibraryType Static -Architecture arm64
 ```
 
 This creates `Hi3Helper.Throttle.lib` and `Hi3Helper.Throttle.link.rsp` in
-`Hi3Helper.Throttle/Build/Zero/Static`. Pass both to your native linker.
+`Hi3Helper.Throttle/Build/Zero/Static` for x64, or the architecture's `Static`
+subfolder for x86/ARM64. Pass both to your native linker.
 **Use ZeroLib when linking into an existing .NET NativeAOT application.**
 
 For a native application without another .NET runtime, `-Runtime DotNet` also
@@ -65,6 +90,7 @@ success; use `FAILED(status)` to check for an error.
 
 | Export | Description |
 | --- | --- |
+| `GetVersion` | Writes a pointer to the library's null-terminated UTF-16 version string into the supplied output pointer. The output pointer must not be `NULL`. Returns nothing; the string belongs to the library and must not be modified or freed by the caller. |
 | `AllocContext` | Creates and initializes a context. Returns `NULL` or `nint.Zero` (for C# import) if allocation or initialization fails. |
 | `FreeContext` | Releases a context created by `AllocContext`. `NULL` or `nint.Zero` (for C# import) will be ignored. |
 | `ThrottleServiceSetSharedThrottleBytes` | Sets the rate in bytes per second and the burst allowance. In C, pass `NULL` for the burst pointer to use the rate as the burst. With the C# `ref long` declaration below, pass a variable containing the burst value. A rate of `0` disables throttling; a burst value of `0` allows no initial burst. Negative values are rejected. Returns status. |
@@ -90,13 +116,15 @@ and declare the opaque context type first:
 typedef struct ThrottleServiceContext ThrottleServiceContext;
 ```
 
-All signatures target Windows x64 and explicitly use `Cdecl` / `__cdecl` for the C API.
+All signatures target Windows x86, x64, and ARM64 and explicitly use `Cdecl` / `__cdecl` for the C API.
 On x64, `Cdecl` and `Stdcall` use the same platform calling convention.
+On x86, use `Cdecl` for these exports; Windows API callbacks use `Stdcall`.
 C# `int` corresponds to the 32-bit `HRESULT`
 status; `nint` holds a context pointer, event handle, or allocated result address.
 
 | Export | C# `DllImport` method declaration | C function-pointer typedef |
 | --- | --- | --- |
+| `GetVersion` | `internal static extern void GetVersion(out nint version);` | `typedef void (__cdecl *GetVersionFn)(uint16_t** version);` |
 | `AllocContext` | `internal static extern nint AllocContext();` | `typedef ThrottleServiceContext* (__cdecl *AllocContextFn)(void);` |
 | `FreeContext` | `internal static extern void FreeContext(nint context);` | `typedef void (__cdecl *FreeContextFn)(ThrottleServiceContext* context);` |
 | `ThrottleServiceSetSharedThrottleBytes` | `internal static extern int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, ref long burstBytes);` | `typedef HRESULT (__cdecl *SetSharedThrottleBytesFn)(int64_t bytesPerSecond, const int64_t* burstBytes);` |
@@ -109,6 +137,18 @@ These C# declarations use `ref` and `out` for values accessed during the call;
 they do not require an `unsafe` block. To use the rate as the burst, assign the
 same value to the `burstBytes` variable. The getter reads both settings at once.
 Pass `0` for `cancellationEvent` when cancellation is not needed.
+
+`GetVersion` returns a string address, not an array of numeric version components.
+Use `Marshal.PtrToStringUni(version)` to copy a valid UTF-16 string into C#.
+In C, the output variable is `uint16_t* version = NULL`; pass `&version` to the
+export. Neither caller owns the returned character buffer.
+
+> [!IMPORTANT]
+> The current full .NET implementation pins its dynamically created version string
+> only during `GetVersion`. Its address is not guaranteed to remain valid after
+> return if the GC moves the string, even for an immediate copy. The export needs
+> stable storage before callers can safely rely on that pointer. ZeroLib uses a
+> static string literal. In all cases, do not retain a pointer after unloading.
 
 The asynchronous `result` is the exception: allocate it with
 `Marshal.AllocHGlobal(sizeof(int))`, read it with `Marshal.ReadInt32` after
@@ -406,6 +446,8 @@ link /nologo reader.obj "$libraryDirectory/Hi3Helper.Throttle.lib" "@$libraryDir
 
 For a DLL build, the same C declarations work with its import `.lib`; place the
 matching `Hi3Helper.Throttle.dll` beside the executable.
+Use the matching x86 or ARM64 developer shell and library directory when building
+for those architectures. The application and library must use the same architecture.
 
 ### Unloading
 

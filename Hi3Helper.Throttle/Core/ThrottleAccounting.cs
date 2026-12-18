@@ -114,7 +114,7 @@ internal static class ThrottleAccounting
 
         while (low < high)
         {
-            int middle = low + (high - low) / 2;
+            int middle = low + ((high - low) >> 1);
 
             if (BytePosition.Multiply((ulong)state.Rate, (ulong)middle) < deficit)
             {

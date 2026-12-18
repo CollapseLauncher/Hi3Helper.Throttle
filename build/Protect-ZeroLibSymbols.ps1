@@ -6,7 +6,14 @@ param(
     [string] $ExportsPath,
 
     [Parameter(Mandatory)]
-    [string] $OutputPath
+    [string] $OutputPath,
+
+    [ValidateSet('x64', 'x86', 'arm64')]
+    [string] $Architecture = 'x64',
+
+    [switch] $AllowMissingExports,
+
+    [switch] $NoExceptionHandlers
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,9 +73,15 @@ else {
 
 $stringOffset = [long]$symbolOffset + [long]$symbolCount * $symbolSize
 
-if ($machine -ne 0x8664 -or $symbolOffset -lt $headerSize + [long]$sectionCount * 40 -or
+$expectedMachine = @{ x64 = 0x8664; x86 = 0x14C; arm64 = 0xAA64 }[$Architecture]
+
+if ($NoExceptionHandlers -and $Architecture -ne 'x86') {
+    throw 'The SafeSEH marker is only applicable to x86 objects.'
+}
+
+if ($machine -ne $expectedMachine -or $symbolOffset -lt $headerSize + [long]$sectionCount * 40 -or
     $stringOffset + 4 -gt $bytes.Length) {
-    throw 'Invalid or unsupported Windows x64 COFF object.'
+    throw "Invalid or unsupported Windows $Architecture COFF object."
 }
 
 $stringSize = [System.BitConverter]::ToUInt32($bytes, [int]$stringOffset)
@@ -106,6 +119,10 @@ for ($index = 0; $index -lt $sectionCount; $index++) {
         $name = Read-CoffString ([int]$name.Substring(1))
     }
 
+    if ($NoExceptionHandlers -and $name -eq '.sxdata') {
+        throw 'The supplied object declares exception handlers.'
+    }
+
     $replacement = if ($name.StartsWith('.modules')) {
         '.zmods$I'
     }
@@ -123,6 +140,7 @@ for ($index = 0; $index -lt $sectionCount; $index++) {
 
 $strings = [System.IO.MemoryStream]::new()
 $foundExports = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$markedNoHandlers = $false
 
 try {
     $strings.Write($bytes, [int]$stringOffset, [int]$stringSize)
@@ -136,19 +154,36 @@ try {
             [System.BitConverter]::ToInt16($bytes, $offset + 12)
         }
 
-        # External definitions only. Leave undefined Windows imports untouched.
-        if ($bytes[$offset + $storageOffset] -eq 2 -and $section -ne 0) {
-            $name = if ([System.BitConverter]::ToUInt32($bytes, $offset) -eq 0) {
-                Read-CoffString ([System.BitConverter]::ToInt32($bytes, $offset + 4))
+        $name = if ([System.BitConverter]::ToUInt32($bytes, $offset) -eq 0) {
+            Read-CoffString ([System.BitConverter]::ToInt32($bytes, $offset + 4))
+        }
+        else {
+            $encoding.GetString($bytes, $offset, 8).TrimEnd([char]0)
+        }
+
+        # The bundled x86 assembly routines are leaf helpers and register no SEH
+        # handlers. Preserve their feature bits while marking SafeSEH compatibility.
+        if ($NoExceptionHandlers -and $section -eq -1 -and
+            $name -eq '@feat.00') {
+            $features = [System.BitConverter]::ToUInt32($bytes, $offset + 8) -bor 1
+            [System.Array]::Copy([System.BitConverter]::GetBytes([uint32]$features), 0, $bytes, $offset + 8, 4)
+            $markedNoHandlers = $true
+        }
+
+        if ($bytes[$offset + $storageOffset] -eq 2) {
+            $exportName = if ($Architecture -eq 'x86' -and $name.StartsWith('_')) {
+                $name.Substring(1)
             }
             else {
-                $encoding.GetString($bytes, $offset, 8).TrimEnd([char]0)
+                $name
             }
 
-            if ($exports.Contains($name)) {
-                $null = $foundExports.Add($name)
+            if ($section -ne 0 -and $exports.Contains($exportName)) {
+                $null = $foundExports.Add($exportName)
             }
-            else {
+            elseif ($section -ne 0 -or $name -match '^_?Rhp') {
+                # Native ZeroLib helpers live in a second object on x86/ARM64.
+                # Rename their references too, while leaving Windows imports alone.
                 $newOffset = [uint32]$strings.Position
                 $newName = $encoding.GetBytes($prefix + $name + [char]0)
                 $strings.Write($newName, 0, $newName.Length)
@@ -161,8 +196,12 @@ try {
         $index += 1 + $bytes[$offset + $storageOffset + 1]
     }
 
-    if (!$exports.SetEquals($foundExports)) {
+    if (!$AllowMissingExports -and !$exports.SetEquals($foundExports)) {
         throw 'Not all public exports were found in the COFF object.'
+    }
+
+    if ($NoExceptionHandlers -and !$markedNoHandlers) {
+        throw 'The x86 object does not provide the expected feature marker.'
     }
 
     $newStrings = $strings.ToArray()

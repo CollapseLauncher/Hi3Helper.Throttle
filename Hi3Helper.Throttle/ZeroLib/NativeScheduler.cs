@@ -1,5 +1,6 @@
 #if ZEROLIB
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace Hi3Helper.Throttle;
@@ -345,7 +346,7 @@ internal static unsafe class NativeScheduler
         return ThrottleStatus.Success;
     }
 
-    [UnmanagedCallersOnly]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static uint Run(nint argument)
     {
         WaitHandles handles = new()
@@ -409,7 +410,7 @@ internal static unsafe class NativeScheduler
 
                 if (!stopping && nextDelay > 0)
                 {
-                    long dueTime = -(nextDelay * 10_000L);
+                    long dueTime = -(long)(nextDelay * 10_000);
 
                     if (NativeMethods.SetWaitableTimer(_timer, &dueTime, 0, 0, 0, 0) == 0)
                     {
@@ -449,7 +450,7 @@ internal static unsafe class NativeScheduler
         }
     }
 
-    [UnmanagedCallersOnly]
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static void OnCancellation(nint instance, nint context, nint wait, uint waitResult)
     {
         using (Gate.EnterScope())

@@ -55,7 +55,7 @@ internal static unsafe class NativeMethods
 
     [DllImport("kernel32.dll")]
     internal static extern nint CreateThreadpoolWait(
-        delegate* unmanaged<nint, nint, nint, uint, void> callback,
+        delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void> callback,
         nint                                            context,
         nint                                            environment);
 
@@ -87,7 +87,7 @@ internal static unsafe class NativeMethods
     internal static extern nint CreateThread(
         nint                           attributes,
         nuint                          stackSize,
-        delegate* unmanaged<nint, uint> start,
+        delegate* unmanaged[Stdcall]<nint, uint> start,
         nint                           argument,
         uint                           flags,
         uint*                          threadId);

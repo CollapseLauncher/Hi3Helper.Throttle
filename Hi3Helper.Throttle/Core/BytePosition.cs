@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Hi3Helper.Throttle;
 
 // An unsigned 128-bit position measured in thousandths of a byte. ZeroLib
@@ -17,9 +19,11 @@ internal readonly struct BytePosition
         High = high;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static BytePosition FromBytes(long bytes)
         => Multiply((ulong)bytes, 1000);
 
+    [SkipLocalsInit]
     internal static BytePosition Multiply(ulong left, ulong right)
     {
         ulong leftLow   = (uint)left;
@@ -27,18 +31,47 @@ internal readonly struct BytePosition
         ulong rightLow  = (uint)right;
         ulong rightHigh = right >> 32;
 
-        ulong bottom = leftLow * rightLow;
-        ulong middle = leftHigh * rightLow + (bottom >> 32);
+        ulong bottom = Multiply32((uint)leftLow, (uint)rightLow);
+        ulong middle = Multiply32((uint)leftHigh, (uint)rightLow) + (bottom >> 32);
         ulong carry  = middle >> 32;
 
-        middle = (uint)middle + leftLow * rightHigh;
+        middle = (uint)middle + Multiply32((uint)leftLow, (uint)rightHigh);
 
         ulong low  = (middle << 32) | (uint)bottom;
-        ulong high = leftHigh * rightHigh + carry + (middle >> 32);
+        ulong high = Multiply32((uint)leftHigh, (uint)rightHigh) + carry + (middle >> 32);
 
         return new BytePosition(low, high);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
+    private static ulong Multiply32(uint left, uint right)
+    {
+#if ZEROLIB && X86
+        // ZeroLib's x86 runtime does not supply RhpLMul. Build the product from
+        // 16-bit limbs so every multiplication fits a native 32-bit register.
+        uint leftLow   = left & 0xFFFF;
+        uint leftHigh  = left >> 16;
+        uint rightLow  = right & 0xFFFF;
+        uint rightHigh = right >> 16;
+
+        uint bottom = leftLow * rightLow;
+        uint middle = leftHigh * rightLow + (bottom >> 16);
+        uint carry  = middle >> 16;
+
+        middle = (middle & 0xFFFF) + leftLow * rightHigh;
+
+        uint low  = (middle << 16) | (bottom & 0xFFFF);
+        uint high = leftHigh * rightHigh + carry + (middle >> 16);
+
+        return ((ulong)high << 32) | low;
+#else
+        return (ulong)left * right;
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
     internal static bool TryAdd(BytePosition left, BytePosition right, out BytePosition result)
     {
         ulong low   = unchecked(left.Low + right.Low);
@@ -52,6 +85,7 @@ internal readonly struct BytePosition
         return !overflow && total >= high;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool Equals(BytePosition other)
         => Low == other.Low && High == other.High;
 

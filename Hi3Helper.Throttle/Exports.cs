@@ -1,29 +1,38 @@
 ﻿using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 #if !ZEROLIB
 using System;
 using System.ComponentModel;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 #endif
 
 namespace Hi3Helper.Throttle;
 
-internal static class Exports
+internal static partial class Exports
 {
     internal const int Pending   = ThrottleStatus.Pending;
     internal const int Cancelled = ThrottleStatus.Cancelled;
 
 #if UseDllMainWorkaround && !ZEROLIB
-    [UnmanagedCallersOnly(EntryPoint = "DllProcessAttach")]
+    [UnmanagedCallersOnly(EntryPoint = "DllProcessAttach", CallConvs = [typeof(CallConvStdcall)])]
     private static void DllProcessAttach(nint hModule) { }
 #endif
+
+    [UnmanagedCallersOnly(EntryPoint = "GetVersion", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe void GetVersion(ushort** wVersionP)
+    {
+        fixed (char* strP = Version)
+        {
+            *wVersionP = (ushort*)strP;
+        }
+    }
 
     /// <summary>
     /// Stop the ZeroLib coordinator and drain its callbacks before unloading.
     /// Full .NET builds return E_NOTIMPL because runtime unloading is unsupported.
     /// </summary>
-    [UnmanagedCallersOnly(EntryPoint = "Shutdown")]
+    [UnmanagedCallersOnly(EntryPoint = "Shutdown", CallConvs = [typeof(CallConvCdecl)])]
     public static int Shutdown()
 #if ZEROLIB
         => NativeScheduler.Shutdown();
@@ -35,7 +44,7 @@ internal static class Exports
     /// Allocate and initialize a context owned by this library.
     /// Returns null if allocation or initialization fails.
     /// </summary>
-    [UnmanagedCallersOnly(EntryPoint = "AllocContext")]
+    [UnmanagedCallersOnly(EntryPoint = "AllocContext", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe ThrottleServiceContext* AllocContext()
     {
 #if ZEROLIB
@@ -69,7 +78,7 @@ internal static class Exports
     /// Do not free a context while another call is using it. Pending waits retain
     /// reservation values, so they can finish after the context has been freed.
     /// </remarks>
-    [UnmanagedCallersOnly(EntryPoint = "FreeContext")]
+    [UnmanagedCallersOnly(EntryPoint = "FreeContext", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe void FreeContext(ThrottleServiceContext* context)
 #if ZEROLIB
         => NativeScheduler.FreeContext(context);
@@ -77,7 +86,7 @@ internal static class Exports
         => NativeMemory.Free(context);
 #endif
 
-    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceSetSharedThrottleBytes")]
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceSetSharedThrottleBytes", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, long* burstBytes)
 #if ZEROLIB
         => NativeScheduler.SetSettings(bytesPerSecond, burstBytes == null ? bytesPerSecond : *burstBytes);
@@ -85,7 +94,7 @@ internal static class Exports
         => ThrottleServiceContext.SetSharedThrottleBytes(bytesPerSecond, burstBytes == null ? null : *burstBytes);
 #endif
 
-    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceGetSharedThrottleBytes")]
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceGetSharedThrottleBytes", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe void ThrottleServiceGetSharedThrottleBytes(long* bytesPerSecond, long* burstBytes)
     {
 #if ZEROLIB
@@ -112,7 +121,7 @@ internal static class Exports
     /// The event signals completion, including cancellation or failure;
     /// use the result-bearing export to distinguish them.
     /// </remarks>
-    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAddBytesOrWaitAsync")]
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAddBytesOrWaitAsync", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int ThrottleServiceAddBytesOrWaitAsync(
         ThrottleServiceContext* context,
         long                    readBytes,
@@ -126,7 +135,7 @@ internal static class Exports
     /// <remarks>
     /// The result pointer must remain valid until the completion event is signaled.
     /// </remarks>
-    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAddBytesOrWaitAsyncWithResult")]
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAddBytesOrWaitAsyncWithResult", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int ThrottleServiceAddBytesOrWaitAsyncWithResult(
         ThrottleServiceContext* context,
         long                    readBytes,
