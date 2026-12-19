@@ -22,8 +22,8 @@ internal static partial class Exports
     /// <summary>
     /// Gets the current version of the library.
     /// </summary>
-    [UnmanagedCallersOnly(EntryPoint = "GetVersion", CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe void GetVersion(int* major, int* minor, int* build, int* revision)
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceGetVersion", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe void ThrottleServiceGetVersion(int* major, int* minor, int* build, int* revision)
     {
         if (major != null)    *major    = Version[0];
         if (minor != null)    *minor    = Version[1];
@@ -35,8 +35,8 @@ internal static partial class Exports
     /// Stop the ZeroLib coordinator and drain its callbacks before unloading.
     /// Full .NET builds return E_NOTIMPL because runtime unloading is unsupported.
     /// </summary>
-    [UnmanagedCallersOnly(EntryPoint = "Shutdown", CallConvs = [typeof(CallConvCdecl)])]
-    public static int Shutdown()
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceShutdown", CallConvs = [typeof(CallConvCdecl)])]
+    public static int ThrottleServiceShutdown()
 #if ZEROLIB
         => NativeScheduler.Shutdown();
 #else
@@ -47,8 +47,8 @@ internal static partial class Exports
     /// Allocate and initialize a context owned by this library.
     /// Returns null if allocation or initialization fails.
     /// </summary>
-    [UnmanagedCallersOnly(EntryPoint = "AllocContext", CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe ThrottleServiceContext* AllocContext()
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAllocContext", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe ThrottleServiceContext* ThrottleServiceAllocContext()
     {
 #if ZEROLIB
         return NativeScheduler.AllocContext();
@@ -81,8 +81,8 @@ internal static partial class Exports
     /// Do not free a context while another call is using it. Pending waits retain
     /// reservation values, so they can finish after the context has been freed.
     /// </remarks>
-    [UnmanagedCallersOnly(EntryPoint = "FreeContext", CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe void FreeContext(ThrottleServiceContext* context)
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceFreeContext", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe void ThrottleServiceFreeContext(ThrottleServiceContext* context)
 #if ZEROLIB
         => NativeScheduler.FreeContext(context);
 #else
