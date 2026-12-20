@@ -1,29 +1,58 @@
-﻿using System;
-using System.ComponentModel;
+﻿using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
+#if !ZEROLIB
+using System;
+using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
+#endif
 
 namespace Hi3Helper.Throttle;
 
-internal static class Exports
+internal static partial class Exports
 {
-    internal const int Pending   = unchecked((int)0x8000000A);
-    internal const int Cancelled = unchecked((int)0x800704C7);
+    internal const int Pending   = ThrottleStatus.Pending;
+    internal const int Cancelled = ThrottleStatus.Cancelled;
 
-#if UseDllMainWorkaround
-    [UnmanagedCallersOnly(EntryPoint = "DllProcessAttach")]
+#if UseDllMainWorkaround && !ZEROLIB
+    [UnmanagedCallersOnly(EntryPoint = "DllProcessAttach", CallConvs = [typeof(CallConvStdcall)])]
     private static void DllProcessAttach(nint hModule) { }
+#endif
+
+    /// <summary>
+    /// Gets the current version of the library.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceGetVersion", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe void ThrottleServiceGetVersion(int* major, int* minor, int* build, int* revision)
+    {
+        if (major != null)    *major    = Version[0];
+        if (minor != null)    *minor    = Version[1];
+        if (build != null)    *build    = Version[2];
+        if (revision != null) *revision = Version[3];
+    }
+
+    /// <summary>
+    /// Stop the ZeroLib coordinator and drain its callbacks before unloading.
+    /// Full .NET builds return E_NOTIMPL because runtime unloading is unsupported.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceShutdown", CallConvs = [typeof(CallConvCdecl)])]
+    public static int ThrottleServiceShutdown()
+#if ZEROLIB
+        => NativeScheduler.Shutdown();
+#else
+        => ThrottleStatus.NotImplemented;
 #endif
 
     /// <summary>
     /// Allocate and initialize a context owned by this library.
     /// Returns null if allocation or initialization fails.
     /// </summary>
-    [UnmanagedCallersOnly(EntryPoint = "AllocContext", CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe ThrottleServiceContext* AllocContext()
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceAllocContext", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe ThrottleServiceContext* ThrottleServiceAllocContext()
     {
+#if ZEROLIB
+        return NativeScheduler.AllocContext();
+#else
         ThrottleServiceContext* context = null;
 
         try
@@ -42,6 +71,7 @@ internal static class Exports
             NativeMemory.Free(context);
             return null;
         }
+#endif
     }
 
     /// <summary>
@@ -51,17 +81,28 @@ internal static class Exports
     /// Do not free a context while another call is using it. Pending waits retain
     /// reservation values, so they can finish after the context has been freed.
     /// </remarks>
-    [UnmanagedCallersOnly(EntryPoint = "FreeContext", CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe void FreeContext(ThrottleServiceContext* context)
+    [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceFreeContext", CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe void ThrottleServiceFreeContext(ThrottleServiceContext* context)
+#if ZEROLIB
+        => NativeScheduler.FreeContext(context);
+#else
         => NativeMemory.Free(context);
+#endif
 
     [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceSetSharedThrottleBytes", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, long* burstBytes)
+#if ZEROLIB
+        => NativeScheduler.SetSettings(bytesPerSecond, burstBytes == null ? bytesPerSecond : *burstBytes);
+#else
         => ThrottleServiceContext.SetSharedThrottleBytes(bytesPerSecond, burstBytes == null ? null : *burstBytes);
+#endif
 
     [UnmanagedCallersOnly(EntryPoint = "ThrottleServiceGetSharedThrottleBytes", CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe void ThrottleServiceGetSharedThrottleBytes(long* bytesPerSecond, long* burstBytes)
     {
+#if ZEROLIB
+        NativeScheduler.GetSettings(bytesPerSecond, burstBytes);
+#else
         (long rate, long capacity) = ThrottleScheduler.GetSettings();
 
         if (bytesPerSecond != null)
@@ -73,6 +114,7 @@ internal static class Exports
         {
             *burstBytes = capacity;
         }
+#endif
     }
 
     /// <summary>
@@ -124,6 +166,9 @@ internal static class Exports
         nint*                   completion,
         int*                    result)
     {
+#if ZEROLIB
+        return NativeScheduler.Start(context, bytes, cancellation, completion, result);
+#else
         if (completion == null)
         {
             return unchecked((int)0x80004003);
@@ -168,8 +213,10 @@ internal static class Exports
 
             return status;
         }
+#endif
     }
 
+#if !ZEROLIB
     private static int GetErrorCode(Exception error)
     {
         return error switch
@@ -328,4 +375,5 @@ internal static class Exports
             _callerEvent = 0;
         }
     }
+#endif
 }

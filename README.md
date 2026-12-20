@@ -1,104 +1,450 @@
 # Hi3Helper.Throttle
-A simple library which provides throttling service for download or other data processing functionality.
 
-The native Windows x64 library targets .NET 10 and .NET 11. SDK builds enable
-runtime async only for .NET 11. Both targets use the same source and expose
-library-owned context pointers.
+A library for limiting download, upload, and other I/O operations. Built using
+the **.NET 10 or .NET 11 SDK** and **BFlat** (including ZeroLib).
 
-Build both managed targets with `dotnet build Hi3Helper.Throttle.slnx -c Release -p:Platform=x64`.
-Building both targets requires the .NET 11 SDK. With the .NET 10 SDK, add
-`-p:TargetFrameworks=net10.0` to build, publish, or regression commands to select
-only the .NET 10 target.
+## Windows targets
 
-For a NativeAOT DLL, select the target framework explicitly:
+| Architecture | .NET SDK | BFlat ZeroLib | BFlat DotNet |
+| --- | --- | --- | --- |
+| x64 | Yes | Yes | Yes |
+| x86 | Yes | Yes | Not supported by the bundled BFlat runtime |
+| ARM64 | Yes | Yes | Yes |
+
+32-bit ARM is not a Windows target in these toolchains. ARM64 builds have been
+cross-compiled; running them on ARM64 Windows hardware still needs verification.
+
+## Build with the .NET SDK
+
+Run one of these commands from the repository folder to create a native DLL:
 
 ```powershell
+# .NET 10
 dotnet publish Hi3Helper.Throttle/Hi3Helper.Throttle.csproj -c Release -f net10.0 -r win-x64 -p:PublishAot=true -p:NativeLib=Shared
+
+# .NET 11
 dotnet publish Hi3Helper.Throttle/Hi3Helper.Throttle.csproj -c Release -f net11.0 -r win-x64 -p:PublishAot=true -p:NativeLib=Shared
 ```
 
-The existing publish profiles continue to select .NET 11.
+If only the .NET 10 SDK is installed, add `-p:TargetFrameworks=net10.0`.
+The existing publish profiles use .NET 11.
 
-BFlat compiles the source directly using its bundled runtime, independently of
-the SDK target frameworks and MSBuild runtime-async setting. The bundled BFlat
-10.0.0-rc.1 compiler uses its .NET 10 runtime; selecting .NET 11 requires a BFlat
-distribution that supplies that runtime. Compile using the full `DotNet` standard
-library as follows:
+For x86 or ARM64, replace `-r win-x64` with `-r win-x86` or `-r win-arm64`.
+Install the matching Visual Studio C++ build tools when cross-compiling. SDK
+ARM64 builds use standard .NET DLL startup because the current NativeDllMain
+package supplies only x86 and x64 objects.
+
+## Build with BFlat
 
 ```powershell
-$sources = Get-ChildItem 'Hi3Helper.Throttle/*.cs', 'Hi3Helper.Throttle/Delays/*.cs' |
-    Select-Object -ExpandProperty FullName
+# ZeroLib
+./build-bflat.ps1 -Runtime Zero
 
-New-Item -ItemType Directory -Path 'Hi3Helper.Throttle/Build/bflat' -Force | Out-Null
+# BFlat's full .NET runtime
+./build-bflat.ps1 -Runtime DotNet
 
-& './Hi3Helper.Throttle/bflat10/bflat.exe' build @sources `
-    --target Shared --stdlib DotNet --os windows --arch x64 `
-    -o 'Hi3Helper.Throttle/Build/bflat/Hi3Helper.Throttle.dll'
+# Other architectures (x64 is the default)
+./build-bflat.ps1 -Runtime Zero -Architecture x86
+./build-bflat.ps1 -Runtime Zero -Architecture arm64
+./build-bflat.ps1 -Runtime DotNet -Architecture arm64
 ```
 
-The rate and burst settings are shared; each context accounts for its own byte budget.
-A zero rate disables throttling and releases pending waits. A zero burst allows no
-initial burst. Negative rates and burst sizes are rejected without changing settings.
+The script expects BFlat at `Hi3Helper.Throttle/bflat10/bflat.exe`. Use
+`-CompilerPath` to select another installation, or `-OutputDirectory` to choose
+where the output goes. The .NET version comes from your BFlat installation.
 
-The library allocates and initializes contexts through `AllocContext`, and releases
-them through `FreeContext`, using `NativeMemory` inside the DLL. Clients hold an
-opaque pointer and do not allocate, initialize, copy, inspect, or free the struct's
-storage themselves. The internal layout remains sequential with 8-byte packing;
-its size is determined from the struct rather than a fixed size declaration.
+By default, DLLs go into `Hi3Helper.Throttle/Build/Zero` or
+`Hi3Helper.Throttle/Build/DotNet`.
+Other architectures go into an `x86` or `arm64` subfolder, so builds can coexist.
+
+### Static library
+
+To link the library directly into your application:
+
+```powershell
+./build-bflat.ps1 -Runtime Zero -LibraryType Static
+./build-bflat.ps1 -Runtime Zero -LibraryType Static -Architecture x86
+./build-bflat.ps1 -Runtime Zero -LibraryType Static -Architecture arm64
+```
+
+This creates `Hi3Helper.Throttle.lib` and `Hi3Helper.Throttle.link.rsp` in
+`Hi3Helper.Throttle/Build/Zero/Static` for x64, or the architecture's `Static`
+subfolder for x86/ARM64. Pass both to your native linker.
+**Use ZeroLib when linking into an existing .NET NativeAOT application.**
+
+For a native application without another .NET runtime, `-Runtime DotNet` also
+supports static builds. These require a host built with `/MD` and normal C/C++
+startup. Keep BFlat at its original path until linking finishes; the `.link.rsp`
+file points to its runtime libraries.
+
+## Using the library
+
+A context tracks one transfer. Each context has its own allowance, while all
+contexts share the same speed settings. Set the rate, create a context, then
+report each block of processed bytes and wait before continuing.
+
+### Exports
+
+Functions that return a status use Windows `HRESULT` values. `S_OK` means
+success; use `FAILED(status)` to check for an error.
+
+| Export | Description |
+| --- | --- |
+| `ThrottleServiceGetVersion` | Gets the current version of the library. |
+| `ThrottleServiceAllocContext` | Creates and initializes a context. Returns `NULL` or `nint.Zero` (for C# import) if allocation or initialization fails. |
+| `ThrottleServiceFreeContext` | Releases a context created by `ThrottleServiceAllocContext`. `NULL` or `nint.Zero` (for C# import) will be ignored. |
+| `ThrottleServiceSetSharedThrottleBytes` | Sets the rate in bytes per second and the burst allowance. In C, pass `NULL` for the burst pointer to use the rate as the burst. With the C# `ref long` declaration below, pass a variable containing the burst value. A rate of `0` disables throttling; a burst value of `0` allows no initial burst. Negative values are rejected. Returns status. |
+| `ThrottleServiceGetSharedThrottleBytes` | Gets the current rate and burst allowance to the supplied pointers. Either pointer may be `NULL`. Returns nothing. |
+| `ThrottleServiceAddBytesOrWaitAsync` | Reports processed bytes and returns a completion event. Pass a cancellation event or `NULL`. Its return status reports whether the operation started; the event signals completion, including cancellation or failure. Close the returned event when finished. |
+| `ThrottleServiceAddBytesOrWaitAsyncWithResult` | Works like the event-only version, but also writes the final status before signaling completion. Keep the result pointer valid until the event is signaled. The final status is `S_OK`, `HRESULT_FROM_WIN32(ERROR_CANCELLED)`, or another error. |
+| `ThrottleServiceShutdown` | Stops ZeroLib's background work and drains pending callbacks. Free library-owned contexts and stop other calls first. Returns `S_OK` when finished, or `HRESULT_FROM_WIN32(ERROR_BUSY)` if contexts remain or shutdown is already running. Full .NET builds return `E_NOTIMPL`. |
+
+### Import and function-pointer signatures
+
+For C#, place these declarations inside a class with
+`using System.Runtime.InteropServices;` and add this attribute to **each** method:
+
+```csharp
+[DllImport("Hi3Helper.Throttle.dll", ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
+```
+
+The C column provides function-pointer typedefs for calling exports, for example
+after resolving them with `GetProcAddress`. Include `<windows.h>` and `<stdint.h>`,
+and declare the opaque context type first:
 
 ```c
 typedef struct ThrottleServiceContext ThrottleServiceContext;
-
-ThrottleServiceContext* AllocContext(void);
-void FreeContext(ThrottleServiceContext* context);
 ```
 
-`AllocContext` returns null if allocation or initialization fails. Pass each
-successful allocation to `FreeContext` exactly once, through the same loaded DLL.
-`FreeContext(NULL)` is allowed. Do not reuse a freed pointer or free a context while
-another call is using it. Concurrent charges on the same live context are serialized
-internally.
+All signatures target Windows x86, x64, and ARM64 and explicitly use `Cdecl` / `__cdecl` for the C API.
+On x64, `Cdecl` and `Stdcall` use the same platform calling convention.
+On x86, use `Cdecl` for these exports; Windows API callbacks use `Stdcall`.
+C# `int` corresponds to the 32-bit `HRESULT`
+status; `nint` holds a context pointer, event handle, or allocated result address.
 
-Byte charges are reserved synchronously. After the native wait-starting call returns,
-the context may be freed even if that wait is still pending. Freeing the context
-does not cancel pending waits; those retain reservation values rather than the pointer.
+| Export | C# `DllImport` method declaration | C function-pointer typedef |
+| --- | --- | --- |
+| `ThrottleServiceGetVersion` | `internal static extern void ThrottleServiceGetVersion(out int major, out int minor, out int build, out int revision);` | `typedef void (__cdecl *ThrottleServiceGetVersionFn)(int32_t* major, int32_t* minor, int32_t* build, int32_t* revision);` |
+| `ThrottleServiceAllocContext` | `internal static extern nint ThrottleServiceAllocContext();` | `typedef ThrottleServiceContext* (__cdecl *ThrottleServiceAllocContextFn)(void);` |
+| `ThrottleServiceFreeContext` | `internal static extern void ThrottleServiceFreeContext(nint context);` | `typedef void (__cdecl *ThrottleServiceFreeContextFn)(ThrottleServiceContext* context);` |
+| `ThrottleServiceSetSharedThrottleBytes` | `internal static extern int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, ref long burstBytes);` | `typedef HRESULT (__cdecl *SetSharedThrottleBytesFn)(int64_t bytesPerSecond, const int64_t* burstBytes);` |
+| `ThrottleServiceGetSharedThrottleBytes` | `internal static extern void ThrottleServiceGetSharedThrottleBytes(out long bytesPerSecond, out long burstBytes);` | `typedef void (__cdecl *GetSharedThrottleBytesFn)(int64_t* bytesPerSecond, int64_t* burstBytes);` |
+| `ThrottleServiceAddBytesOrWaitAsync` | `internal static extern int ThrottleServiceAddBytesOrWaitAsync(nint context, long readBytes, nint cancellationEvent, out nint completionEvent);` | `typedef HRESULT (__cdecl *AddBytesOrWaitAsyncFn)(ThrottleServiceContext* context, int64_t readBytes, HANDLE cancellationEvent, HANDLE* completionEvent);` |
+| `ThrottleServiceAddBytesOrWaitAsyncWithResult` | `internal static extern int ThrottleServiceAddBytesOrWaitAsyncWithResult(nint context, long readBytes, nint cancellationEvent, out nint completionEvent, nint result);` | `typedef HRESULT (__cdecl *AddBytesOrWaitAsyncWithResultFn)(ThrottleServiceContext* context, int64_t readBytes, HANDLE cancellationEvent, HANDLE* completionEvent, HRESULT* result);` |
+| `ThrottleServiceShutdown` | `internal static extern int ThrottleServiceShutdown();` | `typedef HRESULT (__cdecl *ThrottleServiceShutdownFn)(void);` |
 
-Requests may exceed the burst allowance. Their excess is charged against future
-budget instead of waiting for the bucket to hold the entire request. Cancelling a
-wait does not refund bytes already reported as processed. Changes to the rate apply
-to pending reservations; burst changes affect subsequent charges.
+These C# declarations use `ref` and `out` for values accessed during the call;
+they do not require an `unsafe` block. To use the rate as the burst, assign the
+same value to the `burstBytes` variable. The getter reads both settings at once.
+Pass `0` for `cancellationEvent` when cancellation is not needed.
 
-The original `ThrottleServiceAddBytesOrWaitAsync` export retains its signature and
-signals its completion event on success, cancellation, or failure. The caller owns
-and must close that returned event handle. The library duplicates cancellation and
-completion handles internally so their lifetime is independent of the caller's handles.
+The asynchronous `result` is the exception: allocate it with
+`Marshal.AllocHGlobal(sizeof(int))`, read it with `Marshal.ReadInt32` after
+completion, then release it with `Marshal.FreeHGlobal`. Do not declare it as
+`out int` or `ref int`: the library writes the final status after the import
+returns, beyond the lifetime guaranteed by that marshalling. The C# helper below
+keeps this storage alive until the completion event is signaled.
 
-Callers needing the final status can use this additional export:
+### C# example
+This example performs a dummy read operation to a local file with speed throttled at **1 MiB/s** with no initial burst being set. In this example, we wrote a small `async` helper to await the `ThrottleServiceAddBytesOrWaitAsyncWithResult` completion.
+
+```CSharp
+using System.Buffers;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
+
+namespace Test;
+
+public static class ThrottleHelper
+{
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceSetSharedThrottleBytes", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ThrottleServiceSetSharedThrottleBytes(long bytesPerSecond, ref long burstBytes);
+
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceAddBytesOrWaitAsyncWithResult", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ThrottleServiceAddBytesOrWaitAsyncWithResult(
+        nint     contextP,
+        long     readBytes,
+        nint     cancellationEvent,
+        out nint completionEvent,
+        nint     result);
+
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceAllocContext", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint ThrottleServiceAllocContext();
+
+    [DllImport("Hi3Helper.Throttle.dll", EntryPoint = "ThrottleServiceFreeContext", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void ThrottleServiceFreeContext(nint contextP);
+
+    [DllImport("kernel32.dll", EntryPoint = "CloseHandle")]
+    private static extern int CloseHandle(nint hObject);
+
+    public static ValueTask AddBytesOrWaitAsync(
+        nint              context,
+        long              readBytes,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        nint result     = Marshal.AllocHGlobal(sizeof(int));
+        nint completion = 0;
+
+        SafeWaitHandle? cancellation           = token.CanBeCanceled ? token.WaitHandle.SafeWaitHandle : null;
+        bool            cancellationReferenced = false;
+
+        try
+        {
+            cancellation?.DangerousAddRef(ref cancellationReferenced);
+
+            int hr = ThrottleServiceAddBytesOrWaitAsyncWithResult(context,
+                                                                  readBytes,
+                                                                  cancellation?.DangerousGetHandle() ?? 0,
+                                                                  out completion,
+                                                                  result);
+
+            Marshal.ThrowExceptionForHR(hr);
+        }
+        catch
+        {
+            Marshal.FreeHGlobal(result);
+
+            if (completion != 0)
+            {
+                _ = CloseHandle(completion);
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (cancellationReferenced)
+            {
+                cancellation!.DangerousRelease();
+            }
+        }
+
+        return new ValueTask(WaitForCompletionAsync(completion, result, token));
+    }
+
+    private static Task WaitForCompletionAsync(
+        nint              completion,
+        nint              result,
+        CancellationToken token)
+    {
+        TaskCompletionSource<bool> source = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CompletionWaitHandle       wait   = new(completion);
+
+        ThreadPool.UnsafeRegisterWaitForSingleObject(
+            wait,
+            (_, _) =>
+            {
+                int status = Marshal.ReadInt32(result);
+
+                Marshal.FreeHGlobal(result);
+                wait.Dispose();
+
+                switch (status)
+                {
+                    case unchecked((int)0x800704C7):
+                        source.TrySetCanceled(token);
+                        break;
+                    case < 0:
+                        source.TrySetException(Marshal.GetExceptionForHR(status)!);
+                        break;
+                    default:
+                        source.TrySetResult(true);
+                        break;
+                }
+            },
+            null,
+            -1,
+            true);
+
+        return source.Task;
+    }
+
+    private sealed class CompletionWaitHandle : WaitHandle
+    {
+        internal CompletionWaitHandle(nint handle)
+        {
+            SafeWaitHandle = new SafeWaitHandle(handle, true);
+        }
+    }
+}
+
+public class Program
+{
+    public static async Task Main(params string[] args)
+    {
+        if (args.Length == 0)
+        {
+            return;
+        }
+
+        long burstBytes = 0;
+        ThrottleHelper.ThrottleServiceSetSharedThrottleBytes(1024 * 1024, ref burstBytes);
+        nint   context = ThrottleHelper.ThrottleServiceAllocContext();
+        byte[] buffer  = ArrayPool<byte>.Shared.Rent(32 * 1024);
+        try
+        {
+            await using Stream fileStream = File.OpenRead(args[0]);
+
+            int read;
+            while ((read = await fileStream.ReadAsync(buffer)) > 0)
+            {
+                await ThrottleHelper.AddBytesOrWaitAsync(context, read);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            ThrottleHelper.ThrottleServiceFreeContext(context);
+        }
+    }
+}
+```
+
+### C example
+
+Same as C# example previously, this code reads a dummy read operation with speed throttled at **1 MiB/s** with no initial burst. Although, callback definitions are defined, including `ThrottleServiceAllocContext`, `ThrottleServiceFreeContext`, `ThrottleServiceSetSharedThrottleBytes`, `ThrottleServiceAddBytesOrWaitAsyncWithResult` and `ThrottleServiceShutdown`.
 
 ```c
-int32_t ThrottleServiceAddBytesOrWaitAsyncWithResult(
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct ThrottleServiceContext ThrottleServiceContext;
+
+ThrottleServiceContext* __cdecl ThrottleServiceAllocContext(void);
+void __cdecl ThrottleServiceFreeContext(ThrottleServiceContext* context);
+HRESULT __cdecl ThrottleServiceSetSharedThrottleBytes(int64_t bytesPerSecond, const int64_t* burstBytes);
+HRESULT __cdecl ThrottleServiceAddBytesOrWaitAsyncWithResult(
     ThrottleServiceContext* context,
     int64_t readBytes,
-    void* cancellationEvent,
-    void** completionEvent,
-    int32_t* result);
+    HANDLE cancellationEvent,
+    HANDLE* completionEvent,
+    HRESULT* result);
+HRESULT __cdecl ThrottleServiceShutdown(void);
+
+static HRESULT WaitForBudget(ThrottleServiceContext* context, int64_t bytes)
+{
+    HANDLE completion = NULL;
+    HRESULT result = E_PENDING;
+    HRESULT status = ThrottleServiceAddBytesOrWaitAsyncWithResult(
+        context, bytes, NULL, &completion, &result);
+
+    if (FAILED(status))
+    {
+        return status;
+    }
+
+    if (WaitForSingleObject(completion, INFINITE) != WAIT_OBJECT_0)
+    {
+        /* A pending operation may still write result. Do not return its stack storage. */
+        fputs("Could not wait for completion.\n", stderr);
+        ExitProcess(EXIT_FAILURE);
+    }
+
+    CloseHandle(completion);
+    return result;
+}
+
+int main(int argc, char** argv)
+{
+    FILE* input = NULL;
+    ThrottleServiceContext* context = NULL;
+    unsigned char buffer[32 * 1024];
+    const int64_t burst = 0;
+    uint64_t total = 0;
+    size_t bytes;
+    HRESULT status;
+    HRESULT stopped;
+
+    if (argc != 2)
+    {
+        fprintf(stderr, "Usage: %s <file>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    if (fopen_s(&input, argv[1], "rb") != 0)
+    {
+        fputs("Could not open the file.\n", stderr);
+        return EXIT_FAILURE;
+    }
+
+    status = ThrottleServiceSetSharedThrottleBytes(1024 * 1024, &burst);
+    if (FAILED(status))
+    {
+        goto cleanup;
+    }
+
+    context = ThrottleServiceAllocContext();
+    if (context == NULL)
+    {
+        status = E_OUTOFMEMORY;
+        goto cleanup;
+    }
+
+    while ((bytes = fread(buffer, 1, sizeof(buffer), input)) > 0)
+    {
+        status = WaitForBudget(context, (int64_t)bytes);
+        if (FAILED(status))
+        {
+            goto cleanup;
+        }
+
+        total += bytes;
+        /* Process or write the bytes here. */
+    }
+
+    status = ferror(input) ? E_FAIL : S_OK;
+
+cleanup:
+    ThrottleServiceFreeContext(context);
+    fclose(input);
+
+    stopped = ThrottleServiceShutdown();
+    if (SUCCEEDED(status) && FAILED(stopped) && stopped != E_NOTIMPL)
+    {
+        status = stopped;
+    }
+
+    if (FAILED(status))
+    {
+        fprintf(stderr, "Operation failed: 0x%08lX\n", (unsigned long)status);
+        return EXIT_FAILURE;
+    }
+
+    printf("Processed %llu bytes.\n", (unsigned long long)total);
+    return EXIT_SUCCESS;
+}
 ```
 
-The return value reports setup errors. On success, `result` starts as `E_PENDING`
-and receives the final HRESULT before the completion event is signaled: `S_OK` for
-success, `HRESULT_FROM_WIN32(ERROR_CANCELLED)` for cancellation, or a failure HRESULT.
-Its storage must remain valid until that event is signaled.
-
-The `Test` client is left for the separate client migration. Regression checks use
-`AllocContext` and `FreeContext` directly and do not depend on that client's struct layout.
-
-Run the Windows regression checks with:
+To build against the ZeroLib static library, use an **x64 Visual Studio developer
+PowerShell**:
 
 ```powershell
-dotnet run --project RegressionTests/RegressionTests.csproj -c Release -f net10.0
-dotnet run --project RegressionTests/RegressionTests.csproj -c Release -f net11.0
+./build-bflat.ps1 -Runtime Zero -LibraryType Static
+$libraryDirectory = Resolve-Path Hi3Helper.Throttle/Build/Zero/Static
+cl /nologo /W4 /std:c17 /MD /c reader.c
+link /nologo reader.obj "$libraryDirectory/Hi3Helper.Throttle.lib" "@$libraryDirectory/Hi3Helper.Throttle.link.rsp" /out:reader.exe
+./reader.exe path/to/file.bin
 ```
 
-Append the path to a published DLL after `--` to also test its actual exports,
-including context allocation and release, rather than only entry points in the
-regression executable.
+For a DLL build, the same C declarations work with its import `.lib`; place the
+matching `Hi3Helper.Throttle.dll` beside the executable.
+Use the matching x86 or ARM64 developer shell and library directory when building
+for those architectures. The application and library must use the same architecture.
+
+### Unloading
+
+For ZeroLib, stop other library calls, free contexts, and wait for
+`ThrottleServiceShutdown` to succeed before calling `FreeLibrary`. Completion
+events alone do not guarantee that background cleanup has finished. Do not call
+`ThrottleServiceShutdown` from `DllMain`. Shutdown is final for that loaded instance.
+
+Full .NET builds, whether made with the SDK or BFlat DotNet, return `E_NOTIMPL`
+from `ThrottleServiceShutdown` and do not support runtime unloading through this
+API. The C example allows that result because it exits the process without
+unloading a DLL.

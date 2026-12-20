@@ -1,27 +1,17 @@
-﻿using System.Runtime.InteropServices;
+﻿#if !ZEROLIB
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace Hi3Helper.Throttle;
 
-/// <summary>
-/// A token bucket with shared rate settings and independent accounting per context.
-/// Native clients obtain an opaque context pointer through AllocContext and
-/// release it through FreeContext.
-/// </summary>
-[StructLayout(LayoutKind.Sequential, Pack = 8)]
-public struct ThrottleServiceContext
+public partial struct ThrottleServiceContext
 {
-    // Position in a byte clock, including fractional bytes. The async wait retains
-    // this reservation value, never a reference or pointer to the caller's context.
-    internal decimal ReservedThrough;
-
     /// <summary>
     /// Creates a new instance of throttling service.
     /// </summary>
     public ThrottleServiceContext()
     {
-        ReservedThrough = 0;
+        this = default;
         ThrottleScheduler.Initialize(ref this);
     }
 
@@ -48,3 +38,4 @@ public struct ThrottleServiceContext
         CancellationToken          token = default)
         => ThrottleScheduler.AddBytesOrWaitAsync(ref service, readBytes, token);
 }
+#endif
